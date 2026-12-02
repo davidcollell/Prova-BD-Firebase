@@ -237,3 +237,5 @@ tbody tr:hover{background:#f8fbff}
 :root[data-theme="dark"] .alert.danger{background:#431f26;color:#ffb4b0;border-color:#73343b}
 :root[data-theme="dark"] .empty-state h3{color:#e5e7eb}
 :root[data-theme="dark"] .empty-state p{color:#a8b4c5}
+
+.save-pending{background:#fffaeb;color:#93370d;border:1px solid #fedf89;border-radius:8px;padding:11px 12px;font-size:12px;line-height:1.5;margin:0 0 14px}.theme-dark .save-pending{background:#3a2d16;color:#fbd38d;border-color:#805b20}
