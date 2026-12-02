@@ -227,16 +227,24 @@ export default function App() {
     setSaving(true);setSaveSlow(false);setError('')
     const member=members.find(m=>m.id===form.membreId)
     const payload={...form,metge:form.metge.trim(),esp:form.esp.trim(),ubi:form.ubi.trim(),notes:form.notes.trim(),membreNom:member?member.nom:'',actualitzatEl:serverTimestamp()}
-    let slowTimer
     try{
       const write=editing?updateDoc(doc(db,'cites',editing),payload):addDoc(collection(db,'cites'),{...payload,propietari:user.uid,creatEl:serverTimestamp()})
-      slowTimer=window.setTimeout(()=>setSaveSlow(true),12000)
-      await write
-      setModal('');setEditing(null);setSaveSlow(false);flash('Cita desada correctament.')
+      // Firestore mostra els canvis localment abans de rebre la confirmació del servidor.
+      // Tanquem el formulari immediatament i deixem la confirmació en segon pla.
+      setModal('');setEditing(null);setSaving(false);setSaveSlow(false)
+      setNotice('Cita incorporada a l’agenda. Confirmant el desament...')
+      write.then(()=>{
+        flash('Cita desada correctament.')
+      }).catch(e=>{
+        setNotice('')
+        const message=e.code==='permission-denied'?'No tens permisos per desar aquesta cita. Comprova les regles de Firestore.':e.code==='unavailable'?'Firebase no ha pogut confirmar el desament. Comprova la connexió abans de tornar-ho a provar.':e.message||'No s’ha pogut desar la cita.'
+        setError(message)
+      })
     }catch(e){
       const message=e.code==='permission-denied'?'No tens permisos per desar aquesta cita. Comprova les regles de Firestore.':e.code==='unavailable'?'No s’ha pogut contactar amb Firebase. Comprova la connexió i torna-ho a provar.':e.message||'No s’ha pogut desar la cita.'
       setError(message)
-    }finally{if(slowTimer)window.clearTimeout(slowTimer);setSaving(false);setSaveSlow(false)}
+      setSaving(false);setSaveSlow(false)
+    }
   }
   async function toggleDone(a){try{await updateDoc(doc(db,'cites',a.id),{done:!a.done,actualitzatEl:serverTimestamp()});flash(a.done?'Cita reoberta.':'Cita marcada com a completada.')}catch(e){setError(e.message)}}
   async function removeAppointment(a){if(!window.confirm('Vols eliminar aquesta cita?'))return;try{await deleteDoc(doc(db,'cites',a.id));flash('Cita eliminada.')}catch(e){setError(e.message)}}
