@@ -202,10 +202,26 @@ export default function App() {
   }
   function nameModal(type,item){setModal(type);setEditing(item?item.id:null);setName(item?item.nom:'')}
   async function saveName(e){
-    e.preventDefault();if(!name.trim())return;setSaving(true);setError('')
+    e.preventDefault()
+    if(saving||!name.trim())return
+    setSaving(true);setError('')
     const col=modal==='member'?'membres':'metges'
-    try{if(editing)await updateDoc(doc(db,col,editing),{nom:name.trim(),actualitzatEl:serverTimestamp()});else await addDoc(collection(db,col),{nom:name.trim(),propietari:user.uid,creatEl:serverTimestamp()});setModal('');setName('');setEditing(null);flash('Dades desades correctament.')}
-    catch(e){setError(e.message)}finally{setSaving(false)}
+    const payload={nom:name.trim(),actualitzatEl:serverTimestamp()}
+    try{
+      const write=editing?updateDoc(doc(db,col,editing),payload):addDoc(collection(db,col),{...payload,propietari:user.uid,creatEl:serverTimestamp()})
+      setModal('');setName('');setEditing(null);setSaving(false)
+      setNotice((col==='membres'?'Membre':'Metge')+' incorporat. Confirmant el desament...')
+      write.then(()=>{
+        flash(col==='membres'?'Membre desat correctament.':'Metge desat correctament.')
+      }).catch(e=>{
+        setNotice('')
+        const message=e.code==='permission-denied'?'No tens permisos per desar aquest registre. Comprova les regles de Firestore.':e.code==='unavailable'?'Firebase no ha pogut confirmar el desament. Comprova la connexió abans de tornar-ho a provar.':e.message||'No s’ha pogut desar el registre.'
+        setError(message)
+      })
+    }catch(e){
+      setError(e.code==='permission-denied'?'No tens permisos per desar aquest registre. Comprova les regles de Firestore.':e.code==='unavailable'?'No s’ha pogut contactar amb Firebase. Comprova la connexió i torna-ho a provar.':e.message||'No s’ha pogut desar el registre.')
+      setSaving(false)
+    }
   }
   async function removeName(type,item){
     if(type==='member'&&appointments.some(a=>a.membreId===item.id)){setError('Aquest membre té cites associades. Elimina o modifica primer les cites.');return}
