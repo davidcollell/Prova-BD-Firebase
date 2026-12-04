@@ -45,6 +45,8 @@ export default function App() {
   const [specialtyColors,setSpecialtyColors]=useState(()=>{try{return JSON.parse(localStorage.getItem('cites-specialty-colors')||'{}')}catch{return {}}})
   const backupInputRef=useRef(null)
   const notificationCheckRef=useRef(false)
+  // Reutilitza el mateix ID si un desament queda pendent o cal repetir-lo.
+  const pendingNameIdsRef=useRef(new Map())
 
   useEffect(()=>{
     document.documentElement.dataset.theme=theme
@@ -206,26 +208,40 @@ export default function App() {
     if(saving||!name.trim())return
     if(!user||!db){setError('La sessió no està preparada. Tanca la sessió i torna a entrar.');return}
     if(typeof navigator!=='undefined'&&!navigator.onLine){setError('No hi ha connexió a Internet. Recupera la connexió i torna-ho a provar.');return}
-    setSaving(true);setError('');setNotice('')
+
+    setSaving(true);setSaveSlow(false);setError('');setNotice('')
     const col=modal==='member'?'membres':'metges'
     const payload={nom:name.trim(),actualitzatEl:serverTimestamp()}
-    let timeoutId
+    const slowTimer=window.setTimeout(()=>setSaveSlow(true),8000)
+
     try{
-      const write=editing
-        ? updateDoc(doc(db,col,editing),payload)
-        : addDoc(collection(db,col),{...payload,propietari:user.uid,creatEl:serverTimestamp()})
-      const timeout=new Promise((_,reject)=>{timeoutId=window.setTimeout(()=>reject(new Error('FIRESTORE_TIMEOUT')),15000)})
-      await Promise.race([write,timeout])
-      setModal('');setName('');setEditing(null)
+      if(editing){
+        await updateDoc(doc(db,col,editing),payload)
+      }else{
+        // Un ID fix evita crear un segon document si el primer intent triga
+        // o si cal repetir-lo després d'un error de connexió.
+        let id=pendingNameIdsRef.current.get(col)
+        if(!id){
+          id=doc(collection(db,col)).id
+          pendingNameIdsRef.current.set(col,id)
+        }
+        await setDoc(doc(db,col,id),{...payload,propietari:user.uid,creatEl:serverTimestamp()})
+        pendingNameIdsRef.current.delete(col)
+      }
+      setModal('');setName('');setEditing(null);setSaveSlow(false)
       flash(col==='membres'?'Membre desat correctament.':'Metge desat correctament.')
     }catch(e){
-      const message=e.message==='FIRESTORE_TIMEOUT'
-        ?'Firebase no ha confirmat el desament després de 15 segons. No tornis a desar el mateix registre encara: comprova primer si ha aparegut a la llista i, si no, actualitza l’aplicació. Cal revisar la connexió amb Firestore o les regles actives.'
-        :e.code==='permission-denied'?'Firestore ha denegat l’operació (permission-denied). Cal revisar les regles actives del projecte Firebase.':e.code==='unavailable'?'Firebase no està disponible (unavailable). Comprova Internet i torna-ho a provar.':e.code==='unauthenticated'?'La sessió ha caducat (unauthenticated). Torna a iniciar sessió.':(e.code||'Error')+': '+(e.message||'No s’ha pogut desar el registre.')
+      const message=e.code==='permission-denied'
+        ?'Firestore ha denegat l’operació (permission-denied). Cal revisar les regles actives del projecte Firebase.'
+        :e.code==='unavailable'
+          ?'Firebase no està disponible (unavailable). Comprova la connexió a Internet i torna-ho a provar. Si el document ja apareix a la llista, no el tornis a crear.'
+          :e.code==='unauthenticated'
+            ?'La sessió ha caducat (unauthenticated). Torna a iniciar sessió.'
+            :(e.code||'Error')+': '+(e.message||'No s’ha pogut desar el registre.')
       setError(message)
     }finally{
-      if(timeoutId)window.clearTimeout(timeoutId)
-      setSaving(false)
+      window.clearTimeout(slowTimer)
+      setSaving(false);setSaveSlow(false)
     }
   }
   async function removeName(type,item){
@@ -318,7 +334,7 @@ export default function App() {
         {tab==='members'&&<Directory title="Membres" subtitle="Persones per a les quals gestiones les visites mèdiques." icon={Users} items={members} add={()=>nameModal('member')} edit={m=>nameModal('member',m)} remove={m=>removeName('member',m)} empty="Encara no has afegit cap membre."/>}
         {tab==='doctors'&&<Directory title="Metges" subtitle="Llista de metges i professionals sanitaris." icon={Stethoscope} items={doctors} add={()=>nameModal('doctor')} edit={m=>nameModal('doctor',m)} remove={m=>removeName('doctor',m)} empty="Encara no has afegit cap metge."/>}
       </div></main>
-    {modal&&<div className="modal-backdrop" onMouseDown={e=>{if(!saving&&e.target===e.currentTarget)setModal('')}}>{modal==='appointment'?<form className="modal medical-modal" onSubmit={saveAppointment}><div className="modal-head"><div><div className="eyebrow">AGENDA MÈDICA</div><h2>{editing?'Editar cita':'Nova cita mèdica'}</h2></div><button type="button" className="icon-button" disabled={saving} onClick={()=>setModal('')}><X size={19}/></button></div>{error&&<div className="inline-error" role="alert">{error}</div>}{saving&&saveSlow&&<div className="save-pending" role="status">El desament encara està pendent de confirmació del servidor. No tornis a prémer «Desar»; l’app t’avisarà quan acabi.</div>}<label>Membre<select required value={form.membreId} onChange={e=>setForm(f=>({...f,membreId:e.target.value}))}><option value="">Selecciona un membre</option>{members.map(m=><option key={m.id} value={m.id}>{m.nom}</option>)}</select></label><label>Metge<select required value={form.metge} onChange={e=>setForm(f=>({...f,metge:e.target.value}))}><option value="">Selecciona un metge</option>{doctors.map(d=><option key={d.id} value={d.nom}>{d.nom}</option>)}</select>{!doctors.length&&<small>Afegeix primer un metge a l'apartat Metges.</small>}</label><label>Especialitat<input value={form.esp} onChange={e=>setForm(f=>({...f,esp:e.target.value}))} placeholder="Ex. Cardiologia"/></label><div className="form-row"><label>Data<input type="date" required value={form.data} onChange={e=>setForm(f=>({...f,data:e.target.value}))}/></label><label>Hora<input type="time" required value={form.hora} onChange={e=>setForm(f=>({...f,hora:e.target.value}))}/></label></div><label>Ubicació<input value={form.ubi} onChange={e=>setForm(f=>({...f,ubi:e.target.value}))} placeholder="Centre mèdic o adreça"/></label><label>Observacions<textarea rows="3" value={form.notes} onChange={e=>setForm(f=>({...f,notes:e.target.value}))} placeholder="Informació addicional..."/></label><fieldset className="reminder-field"><legend>Recordatoris</legend>{reminders.map(r=><label className="check-option" key={r.value}><input type="checkbox" checked={form.rec.includes(r.value)} onChange={e=>setForm(f=>({...f,rec:e.target.checked?[...f.rec,r.value]:f.rec.filter(v=>v!==r.value)}))}/>{r.label}</label>)}</fieldset><div className="modal-actions"><button type="button" className="secondary-button" disabled={saving} onClick={()=>setModal('')}>Cancel·lar</button><button className="primary-button" disabled={saving||!members.length}>{saving?'Desant...':'Desar cita'}</button></div></form>:<form className="modal name-modal" onSubmit={saveName}><div className="modal-head"><div><div className="eyebrow">GESTIÓ</div><h2>{editing?'Editar':'Afegir'} {modal==='member'?'membre':'metge'}</h2></div><button type="button" className="icon-button" disabled={saving} onClick={()=>setModal('')}><X size={19}/></button></div>{error&&<div className="inline-error" role="alert">{error}</div>}<label>Nom<input autoFocus value={name} onChange={e=>setName(e.target.value)} required placeholder="Escriu el nom"/></label><div className="modal-actions"><button type="button" className="secondary-button" disabled={saving} onClick={()=>setModal('')}>Cancel·lar</button><button className="primary-button" disabled={saving||!name.trim()}>{saving?'Desant...':'Desar'}</button></div></form>}</div>}
+    {modal&&<div className="modal-backdrop" onMouseDown={e=>{if(!saving&&e.target===e.currentTarget)setModal('')}}>{modal==='appointment'?<form className="modal medical-modal" onSubmit={saveAppointment}><div className="modal-head"><div><div className="eyebrow">AGENDA MÈDICA</div><h2>{editing?'Editar cita':'Nova cita mèdica'}</h2></div><button type="button" className="icon-button" disabled={saving} onClick={()=>setModal('')}><X size={19}/></button></div>{error&&<div className="inline-error" role="alert">{error}</div>}{saving&&saveSlow&&<div className="save-pending" role="status">El desament encara està pendent de confirmació del servidor. No tornis a prémer «Desar»; l’app t’avisarà quan acabi.</div>}<label>Membre<select required value={form.membreId} onChange={e=>setForm(f=>({...f,membreId:e.target.value}))}><option value="">Selecciona un membre</option>{members.map(m=><option key={m.id} value={m.id}>{m.nom}</option>)}</select></label><label>Metge<select required value={form.metge} onChange={e=>setForm(f=>({...f,metge:e.target.value}))}><option value="">Selecciona un metge</option>{doctors.map(d=><option key={d.id} value={d.nom}>{d.nom}</option>)}</select>{!doctors.length&&<small>Afegeix primer un metge a l'apartat Metges.</small>}</label><label>Especialitat<input value={form.esp} onChange={e=>setForm(f=>({...f,esp:e.target.value}))} placeholder="Ex. Cardiologia"/></label><div className="form-row"><label>Data<input type="date" required value={form.data} onChange={e=>setForm(f=>({...f,data:e.target.value}))}/></label><label>Hora<input type="time" required value={form.hora} onChange={e=>setForm(f=>({...f,hora:e.target.value}))}/></label></div><label>Ubicació<input value={form.ubi} onChange={e=>setForm(f=>({...f,ubi:e.target.value}))} placeholder="Centre mèdic o adreça"/></label><label>Observacions<textarea rows="3" value={form.notes} onChange={e=>setForm(f=>({...f,notes:e.target.value}))} placeholder="Informació addicional..."/></label><fieldset className="reminder-field"><legend>Recordatoris</legend>{reminders.map(r=><label className="check-option" key={r.value}><input type="checkbox" checked={form.rec.includes(r.value)} onChange={e=>setForm(f=>({...f,rec:e.target.checked?[...f.rec,r.value]:f.rec.filter(v=>v!==r.value)}))}/>{r.label}</label>)}</fieldset><div className="modal-actions"><button type="button" className="secondary-button" disabled={saving} onClick={()=>setModal('')}>Cancel·lar</button><button className="primary-button" disabled={saving||!members.length}>{saving?'Desant...':'Desar cita'}</button></div></form>:<form className="modal name-modal" onSubmit={saveName}><div className="modal-head"><div><div className="eyebrow">GESTIÓ</div><h2>{editing?'Editar':'Afegir'} {modal==='member'?'membre':'metge'}</h2></div><button type="button" className="icon-button" disabled={saving} onClick={()=>setModal('')}><X size={19}/></button></div>{error&&<div className="inline-error" role="alert">{error}</div>}{saving&&saveSlow&&<div className="save-pending" role="status">El desament continua en curs. Firebase encara no ha confirmat l’operació; no tornis a prémer «Desar» ni tanquis aquesta finestra.</div>}<label>Nom<input autoFocus value={name} onChange={e=>setName(e.target.value)} required placeholder="Escriu el nom"/></label><div className="modal-actions"><button type="button" className="secondary-button" disabled={saving} onClick={()=>setModal('')}>Cancel·lar</button><button className="primary-button" disabled={saving||!name.trim()}>{saving?'Desant...':'Desar'}</button></div></form>}</div>}
   </div>
 }
 
