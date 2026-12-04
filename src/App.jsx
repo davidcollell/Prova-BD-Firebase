@@ -209,15 +209,22 @@ export default function App() {
     setSaving(true);setError('');setNotice('')
     const col=modal==='member'?'membres':'metges'
     const payload={nom:name.trim(),actualitzatEl:serverTimestamp()}
+    let timeoutId
     try{
-      if(editing)await updateDoc(doc(db,col,editing),payload)
-      else await addDoc(collection(db,col),{...payload,propietari:user.uid,creatEl:serverTimestamp()})
+      const write=editing
+        ? updateDoc(doc(db,col,editing),payload)
+        : addDoc(collection(db,col),{...payload,propietari:user.uid,creatEl:serverTimestamp()})
+      const timeout=new Promise((_,reject)=>{timeoutId=window.setTimeout(()=>reject(new Error('FIRESTORE_TIMEOUT')),15000)})
+      await Promise.race([write,timeout])
       setModal('');setName('');setEditing(null)
       flash(col==='membres'?'Membre desat correctament.':'Metge desat correctament.')
     }catch(e){
-      const message=e.code==='permission-denied'?'Firestore ha denegat l’operació. Cal revisar les regles de seguretat.':e.code==='unavailable'?'Firebase no està disponible o no hi ha connexió. Comprova Internet i torna-ho a provar.':e.code==='unauthenticated'?'La sessió ha caducat. Torna a iniciar sessió.':(e.code||'Error')+': '+(e.message||'No s’ha pogut desar el registre.')
+      const message=e.message==='FIRESTORE_TIMEOUT'
+        ?'Firebase no ha confirmat el desament després de 15 segons. No tornis a desar el mateix registre encara: comprova primer si ha aparegut a la llista i, si no, actualitza l’aplicació. Cal revisar la connexió amb Firestore o les regles actives.'
+        :e.code==='permission-denied'?'Firestore ha denegat l’operació (permission-denied). Cal revisar les regles actives del projecte Firebase.':e.code==='unavailable'?'Firebase no està disponible (unavailable). Comprova Internet i torna-ho a provar.':e.code==='unauthenticated'?'La sessió ha caducat (unauthenticated). Torna a iniciar sessió.':(e.code||'Error')+': '+(e.message||'No s’ha pogut desar el registre.')
       setError(message)
     }finally{
+      if(timeoutId)window.clearTimeout(timeoutId)
       setSaving(false)
     }
   }
