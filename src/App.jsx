@@ -47,6 +47,8 @@ export default function App() {
   const notificationCheckRef=useRef(false)
   // Reutilitza el mateix ID si un desament queda pendent o cal repetir-lo.
   const pendingNameIdsRef=useRef(new Map())
+  const pendingNameValuesRef=useRef(new Map())
+  const nameWriteBusyRef=useRef(new Set())
 
   useEffect(()=>{
     document.documentElement.dataset.theme=theme
@@ -219,44 +221,83 @@ export default function App() {
     finally{setBackupBusy(false)}
   }
   function nameModal(type,item){setModal(type);setEditing(item?item.id:null);setName(item?item.nom:'')}
-  async function saveName(e){
+  function saveName(e){
     e.preventDefault()
     if(saving||!name.trim())return
     if(!user||!db){setError('La sessió no està preparada. Tanca la sessió i torna a entrar.');return}
     if(typeof navigator!=='undefined'&&!navigator.onLine){setError('No hi ha connexió a Internet. Recupera la connexió i torna-ho a provar.');return}
 
-    setSaving(true);setSaveSlow(false);setError('');setNotice('')
     const col=modal==='member'?'membres':'metges'
-    const payload={nom:name.trim(),actualitzatEl:serverTimestamp()}
-    const slowTimer=window.setTimeout(()=>setSaveSlow(true),8000)
+    if(nameWriteBusyRef.current.has(col)){
+      setError('Ja hi ha un desament d’aquest tipus pendent de confirmació. Espera que Firebase respongui abans de fer-ne un altre.')
+      return
+    }
 
+    const cleanName=name.trim()
+    const isEditing=Boolean(editing)
+    let write
+    let recordId=editing
+    setSaving(true);setSaveSlow(false);setError('');setNotice('')
     try{
-      if(editing){
-        await updateDoc(doc(db,col,editing),payload)
+      const payload={nom:cleanName,actualitzatEl:serverTimestamp()}
+      if(isEditing){
+        write=updateDoc(doc(db,col,recordId),payload)
       }else{
-        // Un ID fix evita crear un segon document si el primer intent triga
-        // o si cal repetir-lo després d'un error de connexió.
-        let id=pendingNameIdsRef.current.get(col)
-        if(!id){
-          id=doc(collection(db,col)).id
-          pendingNameIdsRef.current.set(col,id)
+        let pendingId=pendingNameIdsRef.current.get(col)
+        const pendingName=pendingNameValuesRef.current.get(col)
+        if(pendingId&&pendingName!==cleanName){
+          setSaving(false)
+          setError('Hi ha un desament anterior que encara no s’ha pogut confirmar. Torna a provar amb el mateix nom o actualitza l’aplicació abans de crear un altre registre.')
+          return
         }
-        await setDoc(doc(db,col,id),{...payload,propietari:user.uid,creatEl:serverTimestamp()})
-        pendingNameIdsRef.current.delete(col)
+        if(!pendingId){
+          pendingId=doc(collection(db,col)).id
+          pendingNameIdsRef.current.set(col,pendingId)
+          pendingNameValuesRef.current.set(col,cleanName)
+        }
+        recordId=pendingId
+        write=setDoc(doc(db,col,recordId),{...payload,propietari:user.uid,creatEl:serverTimestamp()})
       }
-      setModal('');setName('');setEditing(null);setSaveSlow(false)
-      flash(col==='membres'?'Membre desat correctament.':'Metge desat correctament.')
+
+      nameWriteBusyRef.current.add(col)
+      setModal('');setName('');setEditing(null)
+      setNotice((col==='membres'?'Membre':'Metge')+' enviat a Firebase. Esperant confirmació...')
+      setSaving(false)
+
+      let settled=false
+      const timeoutId=window.setTimeout(()=>{
+        if(settled)return
+        nameWriteBusyRef.current.delete(col)
+        setNotice('')
+        setError('Firebase encara no ha confirmat el desament. El registre pot continuar pendent. Si ho tornes a provar, utilitza el mateix nom: l’app reutilitzarà el mateix identificador per evitar duplicats.')
+      },15000)
+
+      write.then(()=>{
+        settled=true
+        window.clearTimeout(timeoutId)
+        nameWriteBusyRef.current.delete(col)
+        if(!isEditing){
+          pendingNameIdsRef.current.delete(col)
+          pendingNameValuesRef.current.delete(col)
+        }
+        flash(col==='membres'?'Membre desat correctament.':'Metge desat correctament.')
+      }).catch(e=>{
+        settled=true
+        window.clearTimeout(timeoutId)
+        nameWriteBusyRef.current.delete(col)
+        setNotice('')
+        const message=e.code==='permission-denied'
+          ?'Firestore ha denegat l’operació (permission-denied). Cal revisar les regles actives del projecte Firebase.'
+          :e.code==='unavailable'
+            ?'Firebase no està disponible (unavailable). Comprova la connexió a Internet. Si el registre apareix a la llista, no el tornis a crear amb un altre nom.'
+            :e.code==='unauthenticated'
+              ?'La sessió ha caducat (unauthenticated). Torna a iniciar sessió.'
+              :(e.code||'Error')+': '+(e.message||'No s’ha pogut desar el registre.')
+        setError(message)
+      })
     }catch(e){
-      const message=e.code==='permission-denied'
-        ?'Firestore ha denegat l’operació (permission-denied). Cal revisar les regles actives del projecte Firebase.'
-        :e.code==='unavailable'
-          ?'Firebase no està disponible (unavailable). Comprova la connexió a Internet i torna-ho a provar. Si el document ja apareix a la llista, no el tornis a crear.'
-          :e.code==='unauthenticated'
-            ?'La sessió ha caducat (unauthenticated). Torna a iniciar sessió.'
-            :(e.code||'Error')+': '+(e.message||'No s’ha pogut desar el registre.')
-      setError(message)
-    }finally{
-      window.clearTimeout(slowTimer)
+      nameWriteBusyRef.current.delete(col)
+      setError((e.code||'Error')+': '+(e.message||'No s’ha pogut iniciar el desament.'))
       setSaving(false);setSaveSlow(false)
     }
   }
